@@ -196,6 +196,7 @@ jobs:
           for d in build dist out target/release bin; do
             [ -d "$d" ] || continue
             find "$d" -maxdepth 3 -type f -perm -u+x ! -name '*.so' ! -name '*.d' ! -name '*.o' \
+              ! -path '*/CMakeFiles/*' \
               -size -300M -exec cp --parents {} "$OUT"/ \; 2>/dev/null || true
           done
           # 3) 根目录下的可执行产物（Go 的 app、脚本以外的二进制）

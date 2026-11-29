@@ -1,6 +1,19 @@
 # build-env · GitHub 通用编译环境
 
+仓库地址：https://github.com/zxvcbn123456/build-env
+
 一个仓库把「编译」这件事一次性配好。以后任何项目丢进来，点一下就能出包，不用再折腾 runner、JDK、NDK、缓存。
+
+## 已验证
+
+| 类型 | 状态 | 说明 |
+|---|---|---|
+| C++ | ✅ 跑通 | 产物 `build/hello` 已下载回来执行验证 |
+| Python | ✅ 跑通 | 3.12 + requirements 安装 |
+| Node | ✅ 跑通 | 20.x，npm 构建 |
+| Go | ✅ 跑通 | 1.22，静态二进制 |
+| Android | ⚠️ 待项目 | 无 gradlew 时 guard 自动跳过，放项目后自动生效 |
+| Java / Rust | ⚠️ 未实测 | 配置已就位，逻辑同 C++ |
 
 ## 里面有什么
 
