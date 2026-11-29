@@ -4,16 +4,18 @@
 
 一个仓库把「编译」这件事一次性配好。以后任何项目丢进来，点一下就能出包，不用再折腾 runner、JDK、NDK、缓存。
 
-## 已验证
+## 已验证（全部实跑，不是"配置就位"）
 
-| 类型 | 状态 | 说明 |
+| 类型 | 状态 | 证据 |
 |---|---|---|
-| C++ | ✅ 跑通 | 产物 `build/hello` 已下载回来执行验证 |
-| Python | ✅ 跑通 | 3.12 + requirements 安装 |
-| Node | ✅ 跑通 | 20.x，npm 构建 |
-| Go | ✅ 跑通 | 1.22，静态二进制 |
-| Android | ⚠️ 待项目 | 无 gradlew 时 guard 自动跳过，放项目后自动生效 |
-| Java / Rust | ⚠️ 未实测 | 配置已就位，逻辑同 C++ |
+| C++ | ✅ | `build/hello` 产物回传执行 |
+| Python | ✅ | 3.10 + 3.12 双版本矩阵，requirements 安装 |
+| Node | ✅ | 20 + 22 双版本矩阵，npm 构建 |
+| Go | ✅ | 1.22 静态二进制 |
+| Java | ✅ | JDK 17 + 21 双版本矩阵，Maven 打 jar |
+| Rust | ✅ | stable，release 二进制 166 KB |
+| Android | ✅ | API 35 出 `app-release.apk`，`apksigner verify` 通过 v2 签名 |
+| PRoot aarch64 | ✅ | 手机本机 `android.sh check` 14 项全绿，见 `proot/` |
 
 ## 里面有什么
 
@@ -23,7 +25,51 @@
 | `.github/workflows/android.yml` | Android 专用流水线，自动签名 + 打 tag 发 Release | push main / 手动 |
 | `.github/workflows/ci.yml` | 多语言矩阵 CI，按文件存在性自动决定跑哪几个 | push / PR |
 | `templates/` | 各语言最小可用工程骨架，复制即跑 | — |
-| `scripts/smoke-test.sh` | 本地一键验证三类工程能不能编译 | 手动执行 |
+| `scripts/smoke-test.sh` | 本地一键验证各语言工程能不能编译 | 手动执行 |
+| `scripts/setup-android-sdk.sh` | 在 runner 上装 Android SDK（绕开已下架的 `tools` 包） | 被 android.yml / build.yml 调用 |
+| `templates/android/` | 最小可编译 APK 工程（AGP 8.7.3 / Gradle 8.9 / API 35） | android.yml 的默认目标 |
+| `proot/` | 手机 PRoot 容器里的 Android 构建环境一键安装 | `bash proot/bootstrap.sh` |
+
+## Android 出包（最常用的那条路）
+
+模板工程已验证能出包，直接借用它的 Gradle 配置改自己的 `app/`：
+
+```bash
+cp -r templates/android myapp
+cd myapp
+# 改 app/build.gradle.kts 里的 namespace / applicationId
+# 改 app/src/main/ 下的代码
+cd .. && git add myapp && git commit -m "add myapp" && git push
+```
+
+**方式一：放根目录**（`myapp` 里的内容直接放到仓库根）
+
+- `gradlew` / `settings.gradle.kts` 在根 → 推 main 自动触发 `Android APK`
+- 产物：run 页面底部 **Artifacts → apk-N**，里面是 `app-release.apk`
+- 打 tag 自动挂 Release：`git tag v1.0 && git push --tags`
+
+**方式二：放子目录**（多项目共存）
+
+```bash
+# Actions → Android APK → Run workflow
+#   variant: Release
+#   workdir: myapp
+```
+
+**方式三：项目在自己的仓库，复用这套流水线**
+
+```yaml
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    uses: zxvcbn123456/build-env/.github/workflows/android.yml@main
+    with:
+      variant: Release
+    secrets: inherit          # 传递 KEYSTORE_* 给被调用方
+```
+
+模板 release 用 debug 签名，CI 出来能直接装。要换成自己的 key，按下面「Android 签名配置」填 Secrets，再在 `app/build.gradle.kts` 里读 `keystore.properties`。
 
 ## 五分钟上手
 
@@ -157,6 +203,22 @@ gcc 13 / clang 18 · cmake ≥ 3.22 · ninja
 Python 3.10–3.12 · Node 20/22 · Go 1.22 · Rust stable
 ```
 
+## 手机上本地编译（PRoot aarch64）
+
+不想走云端、要在手机上直接改包调试时用这套。一条命令装完 JDK21 / Gradle 9.8.1 / SDK API 37 / NDK r30 / Node 24：
+
+```bash
+git clone https://github.com/zxvcbn123456/build-env.git
+cd build-env
+bash proot/bootstrap.sh          # 已装部分自动跳过，可反复跑
+source /opt/android-build/env.sh
+android.sh check                 # 14 项自检
+```
+
+详细版本矩阵、9 条踩坑记录见 **[proot/README.md](proot/README.md)**。
+
+两套环境的分工：云端 runner 出正式包（x86_64 Linux，快、干净）；PRoot 出调试包（aarch64 手机本机、能直接 adb 推到设备）。
+
 ## 常见问题
 
 | 现象 | 原因 | 处理 |
@@ -167,6 +229,9 @@ Python 3.10–3.12 · Node 20/22 · Go 1.22 · Rust stable
 | 产物为空 | `if-no-files-found: warn` 只是警告 | 看「打包产物」这步日志，确认编译真的产出了文件 |
 | 编译超 60 分钟 | 默认超时到顶 | 改 `timeout-minutes`，或用 Gradle/ccache 缓存 |
 | Release 没挂包 | 不是 tag 触发 | `git tag v1.0 && git push --tags` |
+| `Failed to find package 'tools'` | `android-actions/setup-android` 装已下架的 `tools` 包 | 已改用 `scripts/setup-android-sdk.sh`，别再用那个 action |
+| `Unable to access jarfile gradle-wrapper.jar` | `.gitignore` 的 `*.jar` 把它吃了 | 已加 `!**/gradle/wrapper/gradle-wrapper.jar`，注意 `!` 后面要带 `**/` |
+| APK 只有 6 KB | 模板工程就是空壳 | 正常，换成自己的代码后变大 |
 
 ## 免费额度参考
 
