@@ -73,15 +73,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: 安装 NDK + CMake（项目用到 native 才需要）
-        run: |
-          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SM" --licenses >/dev/null 2>&1 || true
-          "$SM" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null 2>&1 || true
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "SDK 组件: $(ls "$ANDROID_HOME/platforms" | tr '\n' ' ')"
+      # 不用 android-actions/setup-android：它内部会装已下架的 `tools` 包，直接 exit 1
+      - name: 安装 Android SDK
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-android-sdk.sh"
 
       - name: Gradle 缓存
         uses: actions/cache@v4
