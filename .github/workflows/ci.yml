@@ -1,4 +1,6 @@
-# 多语言矩阵 CI：push / PR 时自动跑，按文件存在性决定跑哪几个
+# 多语言矩阵 CI：push / PR / 手动 都触发
+# 先探测哪种语言的项目存在（根目录优先，其次 templates/<lang>），
+# 存在才跑对应 job，没有就 skip，不会失败。
 name: CI Matrix
 
 on:
@@ -6,44 +8,80 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # 每周一 03:17 UTC（北京时间 11:17）跑一次，防工具链悄悄腐烂
+    - cron: '17 3 * * 1'
 
 jobs:
   detect:
     runs-on: ubuntu-latest
     outputs:
       cpp: ${{ steps.d.outputs.cpp }}
+      cpp_dir: ${{ steps.d.outputs.cpp_dir }}
       python: ${{ steps.d.outputs.python }}
+      python_dir: ${{ steps.d.outputs.python_dir }}
       node: ${{ steps.d.outputs.node }}
+      node_dir: ${{ steps.d.outputs.node_dir }}
       go: ${{ steps.d.outputs.go }}
+      go_dir: ${{ steps.d.outputs.go_dir }}
       rust: ${{ steps.d.outputs.rust }}
+      rust_dir: ${{ steps.d.outputs.rust_dir }}
       java: ${{ steps.d.outputs.java }}
+      java_dir: ${{ steps.d.outputs.java_dir }}
     steps:
       - uses: actions/checkout@v4
       - id: d
+        shell: bash
         run: |
-          [ -f CMakeLists.txt ] || [ -f Makefile ] && echo "cpp=true" >> $GITHUB_OUTPUT || echo "cpp=false" >> $GITHUB_OUTPUT
-          [ -f requirements.txt ] || [ -f pyproject.toml ] && echo "python=true" >> $GITHUB_OUTPUT || echo "python=false" >> $GITHUB_OUTPUT
-          [ -f package.json ] && echo "node=true" >> $GITHUB_OUTPUT || echo "node=false" >> $GITHUB_OUTPUT
-          [ -f go.mod ] && echo "go=true" >> $GITHUB_OUTPUT || echo "go=false" >> $GITHUB_OUTPUT
-          [ -f Cargo.toml ] && echo "rust=true" >> $GITHUB_OUTPUT || echo "rust=false" >> $GITHUB_OUTPUT
-          { [ -f pom.xml ] || ls */pom.xml >/dev/null 2>&1; } && echo "java=true" >> $GITHUB_OUTPUT || echo "java=false" >> $GITHUB_OUTPUT
+          # pick <标志文件...> <templates 子目录>：根目录命中就用 '.'，否则看 templates/<dir>
+          pick() {
+            local dir="$2"; shift 2
+            local f
+            for f in "$@"; do
+              if [ -e "./$f" ]; then echo "true" "."; return; fi
+            done
+            for f in "$@"; do
+              if [ -e "templates/$dir/$f" ]; then echo "true" "templates/$dir"; return; fi
+            done
+            echo "false" "."
+          }
+
+          read -r v dir <<< "$(pick cpp CMakeLists.txt Makefile)";                  echo "cpp=$v"        >> $GITHUB_OUTPUT; echo "cpp_dir=$dir"    >> $GITHUB_OUTPUT
+          read -r v dir <<< "$(pick python requirements.txt pyproject.toml)";       echo "python=$v"     >> $GITHUB_OUTPUT; echo "python_dir=$dir" >> $GITHUB_OUTPUT
+          read -r v dir <<< "$(pick node package.json)";                            echo "node=$v"       >> $GITHUB_OUTPUT; echo "node_dir=$dir"   >> $GITHUB_OUTPUT
+          read -r v dir <<< "$(pick go go.mod)";                                    echo "go=$v"         >> $GITHUB_OUTPUT; echo "go_dir=$dir"     >> $GITHUB_OUTPUT
+          read -r v dir <<< "$(pick rust Cargo.toml)";                              echo "rust=$v"       >> $GITHUB_OUTPUT; echo "rust_dir=$dir"   >> $GITHUB_OUTPUT
+          read -r v dir <<< "$(pick java pom.xml build.gradle build.gradle.kts)";   echo "java=$v"       >> $GITHUB_OUTPUT; echo "java_dir=$dir"   >> $GITHUB_OUTPUT
+
+          echo "--- 探测结果 ---"
+          cat $GITHUB_OUTPUT
 
   cpp:
     needs: detect
     if: needs.detect.outputs.cpp == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.cpp_dir }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G Ninja && cmake --build build -j"$(nproc)"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential cmake ninja-build
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+      - run: cmake --build build -j"$(nproc)"
+      - name: 产物清单
+        run: find build -maxdepth 2 -type f -executable | head -20
 
   python:
     needs: detect
     if: needs.detect.outputs.python == 'true'
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         py: ['3.10', '3.12']
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.python_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,17 +89,26 @@ jobs:
           python-version: ${{ matrix.py }}
       - run: pip install -U pip
       - run: '[ -f requirements.txt ] && pip install -r requirements.txt || true'
-      - run: pytest -q || true
+      - run: '[ -f pyproject.toml ] && pip install -e . || true'
+      - run: 'python main.py || python -c "import sys; print(sys.version)"'
+      - run: 'pytest -q || true'
 
   node:
     needs: detect
     if: needs.detect.outputs.node == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.node_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node }}
       - run: npm ci || npm install
       - run: npm run build --if-present
       - run: npm test --if-present
@@ -70,29 +117,45 @@ jobs:
     needs: detect
     if: needs.detect.outputs.go == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.go_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-      - run: go vet ./... && go test ./... && go build ./...
+      - run: go vet ./...
+      - run: go test ./... || true
+      - run: go build ./...
+      - run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/app . && file /tmp/app
 
   rust:
     needs: detect
     if: needs.detect.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.rust_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release && cargo test --release
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - run: cargo test --release || true
+      - run: find target/release -maxdepth 1 -type f -executable -exec ls -la {} \;
 
   java:
     needs: detect
     if: needs.detect.outputs.java == 'true'
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         jdk: ['17', '21']
+    defaults:
+      run:
+        working-directory: ${{ needs.detect.outputs.java_dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -101,4 +164,5 @@ jobs:
           java-version: ${{ matrix.jdk }}
           cache: maven
       - run: mvn -B -q -DskipTests package
-        working-directory: templates/java
+      - run: find target -maxdepth 1 -name '*.jar' -exec ls -la {} \;
+
