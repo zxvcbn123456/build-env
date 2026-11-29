@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本地冒烟测试：验证本机工具链能否编译 templates/ 下的示例工程
-# 用法: bash scripts/smoke-test.sh [cpp|python|node|go|all]
+# 用法: bash scripts/smoke-test.sh [cpp|python|node|go|java|rust|android|all]
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -70,6 +70,46 @@ run_go() {
     rm -rf "$b"
 }
 
+run_java() {
+    section "Java"
+    if ! has javac; then bad "javac 未安装"; return; fi
+    ok "Java $(java -version 2>&1 | head -1 | sed 's/.*"\(.*\)".*/\1/')"
+    # 1) 直接用 javac 编译模板源码，验证 JDK 可用
+    local src="$ROOT/templates/java/src/main/java/com/example/Hello.java" b
+    b="$(mktemp -d)"
+    if javac -d "$b" "$src" >/dev/null 2>&1 && java -cp "$b" com.example.Hello >/dev/null 2>&1; then
+        ok "Java javac 编译 + 运行"
+    else
+        bad "Java javac 编译失败"
+    fi
+    rm -rf "$b"
+    # 2) 有 maven 时顺带跑一次完整打包
+    if has mvn; then
+        ok "Maven $(mvn -v 2>/dev/null | head -1 | awk '{print $3}')"
+        if (cd "$ROOT/templates/java" && mvn -q -B -DskipTests package >/dev/null 2>&1); then
+            ok "Maven 打包 jar"
+        else
+            bad "Maven 打包失败"
+        fi
+    else
+        echo "  [SKIP] Maven 未安装（javac 已验证，CI 里会自动装）"
+    fi
+}
+
+run_rust() {
+    section "Rust"
+    if ! has cargo; then bad "cargo 未安装"; return; fi
+    ok "Rust $(rustc --version 2>/dev/null | awk '{print $2}')"
+    local b; b="$(mktemp -d)"
+    if (cd "$ROOT/templates/rust" && CARGO_TARGET_DIR="$b" cargo build --release >/dev/null 2>&1); then
+        ok "Rust release 编译"
+        [ -x "$b/release/build-env-template" ] && ok "Rust 运行" || bad "Rust 产物缺失"
+    else
+        bad "Rust 编译失败"
+    fi
+    rm -rf "$b"
+}
+
 run_android() {
     section "Android"
     has java && ok "Java $(java -version 2>&1 | head -1)" || bad "java 未安装"
@@ -78,12 +118,14 @@ run_android() {
 }
 
 case "$TARGET" in
-    cpp)    run_cpp ;;
-    python) run_python ;;
-    node)   run_node ;;
-    go)     run_go ;;
+    cpp)     run_cpp ;;
+    python)  run_python ;;
+    node)    run_node ;;
+    go)      run_go ;;
+    java)    run_java ;;
+    rust)    run_rust ;;
     android) run_android ;;
-    all)    run_cpp; run_python; run_node; run_go; run_android ;;
+    all)     run_cpp; run_python; run_node; run_go; run_java; run_rust; run_android ;;
     *) echo "未知目标: $TARGET"; exit 2 ;;
 esac
 
