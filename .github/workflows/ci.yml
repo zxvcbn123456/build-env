@@ -35,7 +35,7 @@ jobs:
         run: |
           # pick <标志文件...> <templates 子目录>：根目录命中就用 '.'，否则看 templates/<dir>
           pick() {
-            local dir="$2"; shift 2
+            local dir="$1"; shift
             local f
             for f in "$@"; do
               if [ -e "./$f" ]; then echo "true" "."; return; fi
