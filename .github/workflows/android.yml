@@ -1,5 +1,8 @@
 # Android 专用流水线：push / 打 tag / 手动 都触发，Secrets 齐备时自动签名并挂 Release
 # Secrets: KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+#
+# 工程位置：根目录优先；根目录没有 Android 工程时用 templates/android 最小示例，
+#          保证流水线一直处于「被真实跑过一次」的状态，不会悄悄腐烂。
 name: Android APK
 
 on:
@@ -9,6 +12,8 @@ on:
       - '**/*.gradle*'
       - '**/src/**'
       - '**/AndroidManifest.xml'
+      - 'gradle/**'
+      - 'gradlew'
       - '.github/workflows/android.yml'
   workflow_dispatch:
     inputs:
@@ -18,26 +23,38 @@ on:
         type: choice
         default: Release
         options: [Release, Debug]
+      workdir:
+        description: '工程目录（留空自动探测：根目录 → templates/android）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
-  # 没有 Android 工程时直接跳过，不让仓库在没放项目前就红
+  # 探测工程位置；没有就跳过，不让仓库在没放项目前就红
   guard:
     runs-on: ubuntu-latest
     outputs:
       has_android: ${{ steps.c.outputs.has_android }}
+      android_dir: ${{ steps.c.outputs.android_dir }}
     steps:
       - uses: actions/checkout@v4
       - id: c
         run: |
-          if [ -f gradlew ] || [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
-            echo "has_android=true" >> "$GITHUB_OUTPUT"
-            echo "检测到 Android 工程，继续构建"
+          WANT="${{ github.event.inputs.workdir }}"
+          if [ -n "$WANT" ]; then
+            { echo "android_dir=$WANT"; echo "has_android=true"; } >> "$GITHUB_OUTPUT"
+            echo "按输入指定工程目录: $WANT"
+          elif [ -f gradlew ] || [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+            { echo "android_dir=."; echo "has_android=true"; } >> "$GITHUB_OUTPUT"
+            echo "检测到根目录 Android 工程"
+          elif [ -f templates/android/gradlew ] || [ -f templates/android/settings.gradle.kts ]; then
+            { echo "android_dir=templates/android"; echo "has_android=true"; } >> "$GITHUB_OUTPUT"
+            echo "根目录无工程，使用 templates/android 示例工程验证流水线"
           else
             echo "has_android=false" >> "$GITHUB_OUTPUT"
-            echo "仓库根目录没有 Android 工程，跳过（把项目放到根目录或多模块根即可自动生效）"
+            echo "没有可构建的 Android 工程，跳过"
           fi
 
   apk:
@@ -45,6 +62,9 @@ jobs:
     if: needs.guard.outputs.has_android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ${{ needs.guard.outputs.android_dir }}
     steps:
       - uses: actions/checkout@v4
 
@@ -54,6 +74,14 @@ jobs:
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
+
+      - name: 安装 NDK + CMake（项目用到 native 才需要）
+        run: |
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --licenses >/dev/null 2>&1 || true
+          "$SM" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null 2>&1 || true
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "SDK 组件: $(ls "$ANDROID_HOME/platforms" | tr '\n' ' ')"
 
       - name: Gradle 缓存
         uses: actions/cache@v4
@@ -87,10 +115,6 @@ jobs:
       - name: 编译
         env:
           VARIANT: ${{ github.event.inputs.variant || 'Release' }}
-          KS_FILE: ${{ runner.temp }}/release.keystore
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KS_KEYPASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
           ./gradlew "assemble${VARIANT}" --no-daemon --stacktrace
@@ -100,16 +124,26 @@ jobs:
           mkdir -p out
           find . -path '*/outputs/apk/*' -name '*.apk' -exec cp {} out/ \;
           ls -lh out/
+          test -n "$(ls -A out)" || { echo "没找到 APK"; exit 1; }
+
+      - name: 产物信息
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)"
+          for f in out/*.apk; do
+            echo "== $f ($(du -h "$f" | cut -f1)) =="
+            "$BT/aapt2" dump badging "$f" 2>/dev/null \
+              | grep -E "^package|^application-label|launchable-activity" || true
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: apk-${{ github.run_number }}
-          path: out/*.apk
+          path: ${{ needs.guard.outputs.android_dir }}/out/*.apk
           if-no-files-found: error
 
       - name: 打 tag 时发 Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.apk
+          files: ${{ needs.guard.outputs.android_dir }}/out/*.apk
           generate_release_notes: true
