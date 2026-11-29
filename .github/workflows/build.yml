@@ -1,0 +1,203 @@
+# 通用编译入口：手动选类型跑，也可以用 workflow_call 被其它仓库复用
+name: Universal Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_type:
+        description: '项目类型'
+        required: true
+        type: choice
+        default: android
+        options: [android, java, cpp, python, node, go, rust]
+      workdir:
+        description: '项目所在目录（仓库根目录填 .）'
+        required: false
+        default: '.'
+      build_cmd:
+        description: '自定义编译命令（留空则用默认命令）'
+        required: false
+        default: ''
+      java_version:
+        description: 'JDK 版本'
+        required: false
+        default: '17'
+      node_version:
+        description: 'Node 版本'
+        required: false
+        default: '20'
+      python_version:
+        description: 'Python 版本'
+        required: false
+        default: '3.12'
+      go_version:
+        description: 'Go 版本'
+        required: false
+        default: '1.22'
+  workflow_call:
+    inputs:
+      project_type:
+        required: true
+        type: string
+      workdir:
+        required: false
+        type: string
+        default: '.'
+      build_cmd:
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ${{ github.event.inputs.workdir || inputs.workdir || '.' }}
+    env:
+      PTYPE: ${{ github.event.inputs.project_type || inputs.project_type }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 环境自检
+        run: |
+          echo "type   : $PTYPE"
+          echo "runner : $(uname -m)"
+          echo "workdir: $(pwd)"
+          echo "cpu    : $(nproc) core"
+          df -h / | tail -1
+
+      # ---------- Android / Java ----------
+      - name: 安装 JDK
+        if: env.PTYPE == 'android' || env.PTYPE == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ github.event.inputs.java_version || '17' }}
+
+      - name: 安装 Android SDK
+        if: env.PTYPE == 'android'
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 Android NDK + CMake
+        if: env.PTYPE == 'android'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" || true
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Gradle 缓存
+        if: env.PTYPE == 'android' || env.PTYPE == 'java'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: ${{ runner.os }}-gradle-
+
+      # ---------- C / C++ ----------
+      - name: 安装 C/C++ 工具链
+        if: env.PTYPE == 'cpp'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config autoconf automake libtool
+
+      # ---------- Python ----------
+      - name: 安装 Python
+        if: env.PTYPE == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ github.event.inputs.python_version || '3.12' }}
+
+      # ---------- Node ----------
+      - name: 安装 Node
+        if: env.PTYPE == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ github.event.inputs.node_version || '20' }}
+
+      # ---------- Go ----------
+      - name: 安装 Go
+        if: env.PTYPE == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ github.event.inputs.go_version || '1.22' }}
+
+      # ---------- Rust ----------
+      - name: 安装 Rust
+        if: env.PTYPE == 'rust'
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # ---------- 编译 ----------
+      - name: 编译
+        env:
+          CUSTOM_CMD: ${{ github.event.inputs.build_cmd || inputs.build_cmd }}
+        run: |
+          set -e
+          if [ -n "$CUSTOM_CMD" ]; then
+            echo ">> 自定义命令: $CUSTOM_CMD"
+            bash -c "$CUSTOM_CMD"
+            exit 0
+          fi
+          case "$PTYPE" in
+            android)
+              chmod +x ./gradlew
+              ./gradlew assembleRelease --no-daemon --stacktrace
+              ;;
+            java)
+              if [ -x ./gradlew ]; then chmod +x ./gradlew; ./gradlew build --no-daemon
+              elif [ -f pom.xml ]; then mvn -B -DskipTests package
+              else echo "没找到 gradlew 或 pom.xml"; exit 1; fi
+              ;;
+            cpp)
+              cmake -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
+              cmake --build build -j"$(nproc)"
+              ;;
+            python)
+              python -m pip install --upgrade pip
+              if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+              if [ -f pyproject.toml ]; then pip install .; fi
+              python -m compileall -q . || true
+              ;;
+            node)
+              if [ -f package-lock.json ]; then npm ci; else npm install; fi
+              npm run build --if-present
+              ;;
+            go)
+              go mod download
+              go build -trimpath -ldflags="-s -w" -o app ./...
+              ;;
+            rust)
+              source "$HOME/.cargo/env"
+              cargo build --release
+              ;;
+            *)
+              echo "未知项目类型: $PTYPE"; exit 1
+              ;;
+          esac
+
+      - name: 打包产物
+        run: |
+          mkdir -p /tmp/artifact
+          find . -type f \( \
+            -name '*.apk' -o -name '*.aab' -o -name '*.jar' -o -name '*.aar' \
+            -o -name '*.so' -o -name '*.exe' -o -name '*.dll' -o -name 'app' \
+            -o -name '*.whl' -o -name '*.tar.gz' \) -size -200M \
+            -exec cp --parents {} /tmp/artifact/ \; 2>/dev/null || true
+          du -sh /tmp/artifact 2>/dev/null || true
+          ls -R /tmp/artifact | head -50
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ env.PTYPE }}-${{ github.run_number }}
+          path: /tmp/artifact
+          if-no-files-found: warn
+          retention-days: 30

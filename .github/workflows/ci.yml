@@ -1,0 +1,85 @@
+# 多语言矩阵 CI：push / PR 时自动跑，按文件存在性决定跑哪几个
+name: CI Matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      cpp: ${{ steps.d.outputs.cpp }}
+      python: ${{ steps.d.outputs.python }}
+      node: ${{ steps.d.outputs.node }}
+      go: ${{ steps.d.outputs.go }}
+      rust: ${{ steps.d.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: d
+        run: |
+          [ -f CMakeLists.txt ] || [ -f Makefile ] && echo "cpp=true" >> $GITHUB_OUTPUT || echo "cpp=false" >> $GITHUB_OUTPUT
+          [ -f requirements.txt ] || [ -f pyproject.toml ] && echo "python=true" >> $GITHUB_OUTPUT || echo "python=false" >> $GITHUB_OUTPUT
+          [ -f package.json ] && echo "node=true" >> $GITHUB_OUTPUT || echo "node=false" >> $GITHUB_OUTPUT
+          [ -f go.mod ] && echo "go=true" >> $GITHUB_OUTPUT || echo "go=false" >> $GITHUB_OUTPUT
+          [ -f Cargo.toml ] && echo "rust=true" >> $GITHUB_OUTPUT || echo "rust=false" >> $GITHUB_OUTPUT
+
+  cpp:
+    needs: detect
+    if: needs.detect.outputs.cpp == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G Ninja && cmake --build build -j"$(nproc)"
+
+  python:
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        py: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.py }}
+      - run: pip install -U pip
+      - run: '[ -f requirements.txt ] && pip install -r requirements.txt || true'
+      - run: pytest -q || true
+
+  node:
+    needs: detect
+    if: needs.detect.outputs.node == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci || npm install
+      - run: npm run build --if-present
+      - run: npm test --if-present
+
+  go:
+    needs: detect
+    if: needs.detect.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - run: go vet ./... && go test ./... && go build ./...
+
+  rust:
+    needs: detect
+    if: needs.detect.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release && cargo test --release

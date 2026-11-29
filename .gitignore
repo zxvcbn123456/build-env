@@ -1,0 +1,37 @@
+# 签名与密钥，绝不提交
+*.jks
+*.keystore
+*.p12
+keystore.properties
+keystore.b64
+*.b64
+*.pem
+*.key
+
+# 构建产物
+build/
+out/
+dist/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.jar
+*.aar
+*.so
+*.o
+*.exe
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+target/
+Cargo.lock.bak
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
