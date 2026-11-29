@@ -185,14 +185,25 @@ jobs:
 
       - name: 打包产物
         run: |
-          mkdir -p /tmp/artifact
-          find . -type f \( \
-            -name '*.apk' -o -name '*.aab' -o -name '*.jar' -o -name '*.aar' \
-            -o -name '*.so' -o -name '*.exe' -o -name '*.dll' -o -name 'app' \
-            -o -name '*.whl' -o -name '*.tar.gz' \) -size -200M \
-            -exec cp --parents {} /tmp/artifact/ \; 2>/dev/null || true
-          du -sh /tmp/artifact 2>/dev/null || true
-          ls -R /tmp/artifact | head -50
+          OUT=/tmp/artifact
+          mkdir -p "$OUT"
+          # 1) 常见产物扩展名
+          find . -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.jar' -o -name '*.aar' \
+            -o -name '*.so' -o -name '*.exe' -o -name '*.dll' -o -name '*.whl' \
+            -o -name '*.zip' -o -name '*.tar.gz' \) -size -300M \
+            -exec cp --parents {} "$OUT"/ \; 2>/dev/null || true
+          # 2) 编译产生的可执行文件（C / C++ / Rust / Go）
+          for d in build dist out target/release bin; do
+            [ -d "$d" ] || continue
+            find "$d" -maxdepth 3 -type f -perm -u+x ! -name '*.so' ! -name '*.d' ! -name '*.o' \
+              -size -300M -exec cp --parents {} "$OUT"/ \; 2>/dev/null || true
+          done
+          # 3) 根目录下的可执行产物（Go 的 app、脚本以外的二进制）
+          find . -maxdepth 1 -type f -perm -u+x ! -name '*.sh' -size -300M \
+            -exec cp --parents {} "$OUT"/ \; 2>/dev/null || true
+          echo "== 产物清单 =="
+          find "$OUT" -type f -printf '%10s  %p\n' 2>/dev/null | head -50 || true
+          du -sh "$OUT" 2>/dev/null || true
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
