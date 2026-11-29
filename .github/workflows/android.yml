@@ -23,7 +23,26 @@ permissions:
   contents: write
 
 jobs:
+  # 没有 Android 工程时直接跳过，不让仓库在没放项目前就红
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      has_android: ${{ steps.c.outputs.has_android }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        run: |
+          if [ -f gradlew ] || [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+            echo "has_android=true" >> "$GITHUB_OUTPUT"
+            echo "检测到 Android 工程，继续构建"
+          else
+            echo "has_android=false" >> "$GITHUB_OUTPUT"
+            echo "仓库根目录没有 Android 工程，跳过（把项目放到根目录或多模块根即可自动生效）"
+          fi
+
   apk:
+    needs: guard
+    if: needs.guard.outputs.has_android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
