@@ -14,7 +14,7 @@
 | Go | ✅ | 1.22 静态二进制 |
 | Java | ✅ | JDK 17 + 21 双版本矩阵，Maven 打 jar |
 | Rust | ✅ | stable，release 二进制 166 KB |
-| Android | ✅ | API 35 出 `app-release.apk`，`apksigner verify` 通过 v2 签名 |
+| Android | ✅ | `Android APK` 与 `Universal Build` 两条路都出 `app-release.apk`；回传包本地 `apksigner verify` 通过 v2 签名（CN=Android Debug）|
 | PRoot aarch64 | ✅ | 手机本机 `android.sh check` 14 项全绿，见 `proot/` |
 
 ## 里面有什么
