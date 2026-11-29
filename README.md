@@ -14,7 +14,7 @@
 | Go | ✅ | 1.22 静态二进制 |
 | Java | ✅ | JDK 17 + 21 双版本矩阵，Maven 打 jar |
 | Rust | ✅ | stable，release 二进制 166 KB |
-| Android | ✅ | `Android APK` 与 `Universal Build` 两条路都出 `app-release.apk`；回传包本地 `apksigner verify` 通过 v2 签名（CN=Android Debug）|
+| Android | ✅ | `Android APK` 与 `Universal Build` 两条路都出 `app-release.apk`；Secrets 配好后 CI 直接用**自己的密钥**签名，回传包 `apksigner verify` 证书 SHA-256 = `f8ba05c5…`（与 MT 的 番茄画大饼.bks 同一身份），已实机安装运行 |
 | PRoot aarch64 | ✅ | 手机本机 `android.sh check` 14 项全绿，见 `proot/` |
 
 ## 里面有什么
@@ -138,6 +138,27 @@ keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 \
   -validity 10000 -alias mykey -storepass 你的密码 -keypass 你的密码 \
   -dname "CN=YourName, OU=Dev, O=Org, L=City, ST=State, C=CN"
 ```
+
+### 1b. 如果手上是 MT 管理器的 .bks（BouncyCastle）
+
+apksigner / Gradle 只认 .jks / .p12，先转一次（证书不变，只是换了容器）：
+
+```bash
+# 取一个 bcprov（keytool 读 BKS 需要）
+curl -fsSL -o bcprov.jar \
+  https://repo1.maven.org/maven2/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar
+
+keytool -importkeystore -noprompt \
+  -srckeystore 番茄画大饼.bks -srcstoretype BKS -srcstorepass 456258 -srcalias "番茄画大饼" -srckeypass 456258 \
+  -destkeystore release.p12 -deststoretype PKCS12 -deststorepass 456258 -destkeypass 456258 \
+  -providerclass org.bouncycastle.jce.provider.BouncyCastleProvider -providerpath bcprov.jar
+
+# 中文别名在 CI 的 keystore.properties 里容易出编码问题，改成纯 ASCII
+keytool -changealias -keystore release.p12 -storetype PKCS12 -storepass 456258 \
+  -alias "番茄画大饼" -destalias release
+```
+
+之后 `KEYSTORE_BASE64` 用 `release.p12` 的 base64，`KEY_ALIAS=release`。
 
 ### 2. 转成 base64
 
